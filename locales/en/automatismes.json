@@ -239,7 +239,7 @@
   "automatismes.inspecteur.canal.telephone": "On your phone",
   "automatismes.inspecteur.ouvrir_appli": "Open the app on the phone",
   "automatismes.inspecteur.aide_ouvrir_appli": "On Android, Moli opens by itself, even on a locked phone (like a call). Keep it for what cannot wait, like the alarm.",
-  "automatismes.inspecteur.aide_image": "An image taken when the message leaves, joined on Telegram and Pushover (the Moli app gets the text only). If the camera does not answer within 5 s, the text leaves without it.",
+  "automatismes.inspecteur.aide_image": "An image taken when the message leaves, joined on Telegram, Pushover and ntfy (the Moli app gets the text only). If the camera does not answer within 5 s, the text leaves without it.",
   "automatismes.inspecteur.sans_image": "No image",
   "automatismes.inspecteur.image": "With the image of",
   "automatismes.inspecteur.canal.telegram": "Telegram",

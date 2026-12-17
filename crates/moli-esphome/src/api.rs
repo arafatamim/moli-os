@@ -2,7 +2,7 @@
 //! `api.proto`, ESPHome 2026.3). Plain functions: a message is built or read
 //! where it is needed.
 
-use moli_net::proto::{Writer, parse};
+use moli_net::proto::{Writer, parse, read_varint};
 
 pub const HELLO_REQUEST: u16 = 1;
 pub const HELLO_RESPONSE: u16 = 2;
@@ -14,17 +14,20 @@ pub const DEVICE_INFO_REQUEST: u16 = 9;
 pub const DEVICE_INFO_RESPONSE: u16 = 10;
 pub const LIST_ENTITIES_REQUEST: u16 = 11;
 pub const LIST_BINARY_SENSOR: u16 = 12;
+pub const LIST_LIGHT: u16 = 15;
 pub const LIST_SENSOR: u16 = 16;
 pub const LIST_SWITCH: u16 = 17;
 pub const LIST_TEXT_SENSOR: u16 = 18;
 pub const LIST_ENTITIES_DONE: u16 = 19;
 pub const SUBSCRIBE_STATES: u16 = 20;
 pub const BINARY_SENSOR_STATE: u16 = 21;
+pub const LIGHT_STATE: u16 = 24;
 pub const SENSOR_STATE: u16 = 25;
 pub const SWITCH_STATE: u16 = 26;
 pub const TEXT_SENSOR_STATE: u16 = 27;
 pub const SUBSCRIBE_LOGS: u16 = 28;
 pub const LOG: u16 = 29;
+pub const LIGHT_COMMAND: u16 = 32;
 pub const SWITCH_COMMAND: u16 = 33;
 pub const LIST_NUMBER: u16 = 49;
 pub const NUMBER_STATE: u16 = 50;
@@ -143,8 +146,20 @@ pub const CATEGORY_CONFIG: u64 = 1;
 /// address…), not what it measures or drives.
 pub const CATEGORY_DIAGNOSTIC: u64 = 2;
 
-/// A sensor, binary sensor, text sensor, switch, number or select as the
-/// device lists it.
+/// `ColorMode` values of a light. Cold/warm white pairs are exposed as
+/// on/off (and brightness) only: Moli does not fake a colour temperature
+/// from two white channels it does not drive separately.
+pub const COLOR_MODE_ON_OFF: u64 = 1;
+pub const COLOR_MODE_BRIGHTNESS: u64 = 3;
+pub const COLOR_MODE_COLOR_TEMPERATURE: u64 = 11;
+pub const COLOR_MODE_COLD_WARM_WHITE: u64 = 19;
+pub const COLOR_MODE_RGB: u64 = 35;
+pub const COLOR_MODE_RGB_WHITE: u64 = 39;
+pub const COLOR_MODE_RGB_COLOR_TEMPERATURE: u64 = 47;
+pub const COLOR_MODE_RGB_COLD_WARM_WHITE: u64 = 51;
+
+/// A sensor, binary sensor, text sensor, switch, number, select or light as
+/// the device lists it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Listed {
     pub object_id: String,
@@ -163,6 +178,11 @@ pub struct Listed {
     pub step: Option<f32>,
     /// Selects only: the choices, in the device's order.
     pub options: Vec<String>,
+    /// Lights only: the supported colour modes (packed or unpacked enum 12).
+    pub color_modes: Vec<u64>,
+    /// Lights only: the mireds range (min is the coldest, max the warmest).
+    pub min_mireds: Option<f32>,
+    pub max_mireds: Option<f32>,
 }
 
 /// Field numbers of a `ListEntities…Response`: object_id 1, key 2 and name 3
@@ -177,11 +197,15 @@ struct Fields {
     range: Option<(u32, u32, u32)>,
     /// Selects: the repeated options.
     options: Option<u32>,
+    /// Lights: min_mireds, max_mireds.
+    mireds: Option<(u32, u32)>,
+    /// Lights: the repeated colour modes (needs the raw payload).
+    color_modes: bool,
 }
 
 /// The entity a `ListEntities…Response` of this `kind` describes (sensor,
-/// binary sensor, text sensor, switch, number or select; `None` for another
-/// kind).
+/// binary sensor, text sensor, switch, number, select or light; `None` for
+/// another kind).
 #[must_use]
 pub fn listed(kind: u16, payload: &[u8]) -> Option<Listed> {
     let f = match kind {
@@ -193,6 +217,8 @@ pub fn listed(kind: u16, payload: &[u8]) -> Option<Listed> {
             category: 13,
             range: None,
             options: None,
+            mireds: None,
+            color_modes: false,
         },
         LIST_BINARY_SENSOR => Fields {
             unit: None,
@@ -202,6 +228,8 @@ pub fn listed(kind: u16, payload: &[u8]) -> Option<Listed> {
             category: 9,
             range: None,
             options: None,
+            mireds: None,
+            color_modes: false,
         },
         LIST_TEXT_SENSOR => Fields {
             unit: None,
@@ -211,6 +239,8 @@ pub fn listed(kind: u16, payload: &[u8]) -> Option<Listed> {
             category: 7,
             range: None,
             options: None,
+            mireds: None,
+            color_modes: false,
         },
         LIST_SWITCH => Fields {
             unit: None,
@@ -220,6 +250,8 @@ pub fn listed(kind: u16, payload: &[u8]) -> Option<Listed> {
             category: 8,
             range: None,
             options: None,
+            mireds: None,
+            color_modes: false,
         },
         LIST_NUMBER => Fields {
             unit: Some(11),
@@ -229,6 +261,8 @@ pub fn listed(kind: u16, payload: &[u8]) -> Option<Listed> {
             category: 10,
             range: Some((6, 7, 8)),
             options: None,
+            mireds: None,
+            color_modes: false,
         },
         LIST_SELECT => Fields {
             unit: None,
@@ -238,6 +272,19 @@ pub fn listed(kind: u16, payload: &[u8]) -> Option<Listed> {
             category: 8,
             range: None,
             options: Some(6),
+            mireds: None,
+            color_modes: false,
+        },
+        LIST_LIGHT => Fields {
+            unit: None,
+            decimals: None,
+            device_class: None,
+            disabled: 13,
+            category: 15,
+            range: None,
+            options: None,
+            mireds: Some((9, 10)),
+            color_modes: true,
         },
         _ => return None,
     };
@@ -262,7 +309,72 @@ pub fn listed(kind: u16, payload: &[u8]) -> Option<Listed> {
                 .filter_map(|b| std::str::from_utf8(b).ok().map(str::to_owned))
                 .collect()
         }),
+        color_modes: if f.color_modes {
+            supported_color_modes(payload)
+        } else {
+            Vec::new()
+        },
+        min_mireds: f.mireds.and_then(|(n, _)| m.float(n)),
+        max_mireds: f.mireds.and_then(|(_, n)| m.float(n)),
     })
+}
+
+/// Reads `supported_color_modes` (field 12) from a light listing: proto3
+/// packs a repeated enum into length-delimited fields, and older encoders
+/// repeat one varint field per value. A malformed tail is ignored.
+fn supported_color_modes(payload: &[u8]) -> Vec<u64> {
+    let mut modes = Vec::new();
+    let mut pos = 0;
+    while let Some(key) = read_varint(payload, &mut pos) {
+        let number = key >> 3;
+        match key & 7 {
+            0 => {
+                let Some(value) = read_varint(payload, &mut pos) else {
+                    break;
+                };
+                if number == 12 {
+                    modes.push(value);
+                }
+            }
+            1 => {
+                let Some(end) = pos.checked_add(8).filter(|end| *end <= payload.len()) else {
+                    break;
+                };
+                pos = end;
+            }
+            2 => {
+                let Some(len) = read_varint(payload, &mut pos) else {
+                    break;
+                };
+                let Some(end) = usize::try_from(len)
+                    .ok()
+                    .and_then(|len| pos.checked_add(len))
+                    .filter(|end| *end <= payload.len())
+                else {
+                    break;
+                };
+                if number == 12 {
+                    let mut inner = 0;
+                    let packed = &payload[pos..end];
+                    while inner < packed.len() {
+                        let Some(value) = read_varint(packed, &mut inner) else {
+                            break;
+                        };
+                        modes.push(value);
+                    }
+                }
+                pos = end;
+            }
+            5 => {
+                let Some(end) = pos.checked_add(4).filter(|end| *end <= payload.len()) else {
+                    break;
+                };
+                pos = end;
+            }
+            _ => break,
+        }
+    }
+    modes
 }
 
 /// `SensorStateResponse`: which sensor, and its value (`None`: none yet).
@@ -365,6 +477,82 @@ pub fn switch_state(payload: &[u8]) -> Option<(u32, bool)> {
 #[must_use]
 pub fn set_switch(key: u32, on: bool) -> Vec<u8> {
     Writer::new().fixed32(1, key).bool(2, on).finish()
+}
+
+/// `LightStateResponse`: which light, and its current reading. Fields the
+/// device left out stay `None`; effects and the white channels are ignored.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LightState {
+    pub key: u32,
+    pub state: bool,
+    pub brightness: Option<f32>,
+    pub red: Option<f32>,
+    pub green: Option<f32>,
+    pub blue: Option<f32>,
+    pub color_temperature: Option<f32>,
+    pub color_mode: u64,
+}
+
+#[must_use]
+pub fn light_state(payload: &[u8]) -> Option<LightState> {
+    let m = parse(payload)?;
+    Some(LightState {
+        key: m.fixed32(1)?,
+        state: m.bool(2),
+        brightness: m.float(3),
+        red: m.float(4),
+        green: m.float(5),
+        blue: m.float(6),
+        color_temperature: m.float(8),
+        color_mode: m.uint(11).unwrap_or(0),
+    })
+}
+
+/// `LightCommandRequest`: turn a light on or off.
+#[must_use]
+pub fn set_light_state(key: u32, on: bool) -> Vec<u8> {
+    Writer::new()
+        .fixed32(1, key)
+        .bool(2, true)
+        .bool(3, on)
+        .finish()
+}
+
+/// `LightCommandRequest`: set brightness, 0 to 1.
+#[must_use]
+pub fn set_light_brightness(key: u32, brightness: f32) -> Vec<u8> {
+    Writer::new()
+        .fixed32(1, key)
+        .bool(4, true)
+        .float(5, brightness.clamp(0.0, 1.0))
+        .finish()
+}
+
+/// `LightCommandRequest`: switch to colour temperature mode and set mireds.
+#[must_use]
+pub fn set_light_color_temperature(key: u32, mireds: f32) -> Vec<u8> {
+    Writer::new()
+        .fixed32(1, key)
+        .bool(22, true)
+        .uint(23, COLOR_MODE_COLOR_TEMPERATURE)
+        .bool(12, true)
+        .float(13, mireds)
+        .finish()
+}
+
+/// `LightCommandRequest`: switch to RGB mode and set the three channels,
+/// each 0 to 1.
+#[must_use]
+pub fn set_light_color(key: u32, red: f32, green: f32, blue: f32) -> Vec<u8> {
+    Writer::new()
+        .fixed32(1, key)
+        .bool(22, true)
+        .uint(23, COLOR_MODE_RGB)
+        .bool(6, true)
+        .float(7, red.clamp(0.0, 1.0))
+        .float(8, green.clamp(0.0, 1.0))
+        .float(9, blue.clamp(0.0, 1.0))
+        .finish()
 }
 
 /// `NumberStateResponse`: which number, and its value (`None`: none yet).
@@ -766,5 +954,105 @@ mod tests {
         let bytes = set_muted(7, true);
         let mute = parse(&bytes).unwrap();
         assert_eq!((mute.bool(2), mute.uint(3)), (true, Some(3)));
+    }
+
+    #[test]
+    fn lights_are_listed_packed_and_unpacked() {
+        let packed = Writer::new()
+            .str(1, "desk_lamp")
+            .fixed32(2, 21)
+            .str(3, "Desk Lamp")
+            .float(9, 200.0)
+            .float(10, 500.0)
+            .bytes(12, &[11, 35])
+            .uint(15, CATEGORY_CONFIG)
+            .bool(13, true)
+            .finish();
+        let light = listed(LIST_LIGHT, &packed).unwrap();
+        assert_eq!(
+            (light.object_id.as_str(), light.key, light.name.as_str()),
+            ("desk_lamp", 21, "Desk Lamp")
+        );
+        assert_eq!(light.color_modes, vec![11, 35]);
+        assert_eq!(
+            (light.min_mireds, light.max_mireds),
+            (Some(200.0), Some(500.0))
+        );
+        assert_eq!(light.category, CATEGORY_CONFIG);
+        assert!(light.disabled_by_default);
+
+        // Older encoders repeat one varint field per value.
+        let unpacked = Writer::new()
+            .str(1, "strip")
+            .fixed32(2, 22)
+            .str(3, "Strip")
+            .uint(12, 35)
+            .uint(12, 47)
+            .finish();
+        let light = listed(LIST_LIGHT, &unpacked).unwrap();
+        assert_eq!((light.key, light.color_modes), (22, vec![35, 47]));
+    }
+
+    #[test]
+    fn light_states_and_commands_are_read_and_written() {
+        let state = Writer::new()
+            .fixed32(1, 7)
+            .bool(2, true)
+            .float(3, 0.25)
+            .float(4, 1.0)
+            .float(5, 0.5)
+            .float(6, 0.0)
+            .float(8, 250.0)
+            .uint(11, 35)
+            .str(9, "pulse")
+            .finish();
+        assert_eq!(
+            light_state(&state),
+            Some(LightState {
+                key: 7,
+                state: true,
+                brightness: Some(0.25),
+                red: Some(1.0),
+                green: Some(0.5),
+                blue: Some(0.0),
+                color_temperature: Some(250.0),
+                color_mode: 35,
+            })
+        );
+        assert_eq!(light_state(&[]), None);
+
+        let bytes = set_light_state(7, true);
+        let on = parse(&bytes).unwrap();
+        assert_eq!(on.fixed32(1), Some(7));
+        assert!(on.bool(2));
+        assert!(on.bool(3));
+        let bytes = set_light_state(7, false);
+        let off = parse(&bytes).unwrap();
+        assert!(off.bool(2));
+        assert!(!off.bool(3));
+
+        let bytes = set_light_brightness(7, 0.4);
+        let bright = parse(&bytes).unwrap();
+        assert_eq!(bright.fixed32(1), Some(7));
+        assert!(bright.bool(4));
+        assert_eq!(bright.float(5), Some(0.4));
+
+        let bytes = set_light_color_temperature(7, 250.0);
+        let temp = parse(&bytes).unwrap();
+        assert_eq!(temp.fixed32(1), Some(7));
+        assert!(temp.bool(22));
+        assert_eq!(temp.uint(23), Some(COLOR_MODE_COLOR_TEMPERATURE));
+        assert!(temp.bool(12));
+        assert_eq!(temp.float(13), Some(250.0));
+
+        let bytes = set_light_color(7, 1.0, 128.0 / 255.0, 0.0);
+        let color = parse(&bytes).unwrap();
+        assert_eq!(color.fixed32(1), Some(7));
+        assert!(color.bool(22));
+        assert_eq!(color.uint(23), Some(COLOR_MODE_RGB));
+        assert!(color.bool(6));
+        assert_eq!(color.float(7), Some(1.0));
+        assert_eq!(color.float(8), Some(128.0 / 255.0));
+        assert_eq!(color.float(9), Some(0.0));
     }
 }

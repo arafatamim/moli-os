@@ -32,7 +32,7 @@ l'étude, voir [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
   écriture, le dernier état connu restauré avec son âge, un coffre chiffré pour les secrets, et
   une garde qui retient les ordres des agents dans les pièces protégées, aux heures calmes et
   sur les appareils protégés, pour qu'une personne les valide.
-- **66 intégrations** (`integrations/`), chacune facultative, une ligne `[[driver]]` dans
+- **67 intégrations** (`integrations/`), chacune facultative, une ligne `[[driver]]` dans
   `moli.toml` ; une maison ne voit que les pages de ce qu'elle a :
   - *radio et protocoles locaux* : Zigbee natif (coordinateur EZSP), Zigbee2MQTT, Matter,
     Z-Wave (par Z-Wave JS UI), RFXCOM, ESPHome ;
@@ -50,7 +50,7 @@ l'étude, voir [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
   - *imprimantes* : Bambu Lab, Klipper / Moonraker, IPP ;
   - *réseau et serveurs* : box UPnP, Freebox, Synology, Proxmox VE ;
   - *personnes et vie quotidienne* : téléphones et présence, calendriers et jours fériés,
-    Telegram, Pushover, collecte des déchets (RecycleApp), météo (Open-Meteo, mesurée ou
+    Telegram, Pushover, ntfy, collecte des déchets (RecycleApp), météo (Open-Meteo, mesurée ou
     prévue), piscine (iopool), véhicules ;
   - *passerelles* : Home Assistant (pour migrer pas à pas), une maison de démo sans matériel.
 - **Le tableau de bord** (Svelte 5), embarqué dans le binaire : accueil, pièces, dehors,

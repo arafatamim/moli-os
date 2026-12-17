@@ -76,7 +76,7 @@ Le hub l'appelle quand une surface demande une image : rien n'est récupéré po
 ```toml
 [[driver]]
 id = "enceinte"         # non vide, sans ':' ni '/', unique ; réservés : core, assistant, automations
-kind = "sonos"          # z2m, zwave, rfxcom2mqtt, hue, dirigera, tuya, reolink, sonos, philips, frigate, bambu, tapo, lifx, govee, shelly, igd, synology, proxmox, helpers, calendar, profile
+kind = "sonos"          # z2m, zwave, rfxcom2mqtt, hue, dirigera, tuya, reolink, imou, sonos, philips, frigate, bambu, tapo, lifx, govee, shelly, igd, synology, proxmox, ntfy, helpers, calendar, profile
 # enabled = false       # désactive l'instance sans la supprimer
 
 [driver.options]        # s'applique au [[driver]] qui précède ; clés inconnues refusées
@@ -1232,6 +1232,45 @@ host = "192.168.1.x"
 - **Pièges** : le certificat est épinglé par une poignée de main nue **avant** tout envoi d'identifiants ; c'est un **X.509 v1**, vérifié à la main par `moli-net`. Une seule session (jeton) est gardée même à travers les redémarrages du pilote : les stations limitent les sessions simultanées. Codes `-6`/`-7` : nouvelle connexion. Le jeton voyage dans l'URL : aucune erreur ne cite l'URL. Une caméra sur batterie peut mettre ~10 s à se réveiller (14 s accordées à l'image). Station injoignable : toutes les détections passent à `null` (jamais de « personne vue » périmée).
 - **Tests** : `src/lib.rs` (événements lus aux deux niveaux `md`/`visitor` et `ai`, erreurs par commande, jeton masqué au débogage) ; `crates/moli-net/src/legacy.rs` sur le certificat public réel du Home Hub (`integrations/reolink/fixtures/home-hub-cert.b64`).
 
+## `imou` : caméras Imou (Bulb Cam 2C) (`crates/moli-imou`)
+
+- **Couvre** : une caméra Imou IPC-S6D-3M0WEB (Bulb Cam 2C, micrologiciel 2.802) par instance : identité, images ONVIF, projecteur et détections `VideoMotion` / `SmartMotionHuman`. Identifiant Moli : `imou:<SerialNo>` (à défaut l'hôte).
+- **Protocole** : DVRIP sur TCP 37777 (connexion de contrôle unique : identité `magicBox.getSystemInfoNew`, JSON-RPC `f6 00 00 00`, `global.keepAlive` toutes les 30 s), événements poussés par `eventManager.attach {"codes":["All"]}` sur la même connexion, et image JPEG par HTTP digest MD5 sur le port 80 (`/onvifsnapshot/media_service/snapshot?channel=1&subtype=0`). Le projecteur reprend la recette vérifiée du couple `Lighting_V2` (`WhiteLight` → `Manual`, 100 %) puis `CoaxialControlIO.control` (IO 1 / 2).
+- **Configuration** :
+
+```toml
+[[driver]]
+id = "imou"
+kind = "imou"
+[driver.options]
+host = "192.168.1.x"
+# port = 37777              # DVRIP
+# snapshot_port = 80        # ONVIF HTTP
+# name = "Caméra du jardin" # nom proposé (étiquette de la maison sinon)
+# live_stream = "jardin"     # flux go2rtc pour le direct WebRTC
+# go2rtc_host = "127.0.0.1" # défaut
+# go2rtc_port = 1984        # défaut
+# ffmpeg = "ffmpeg"         # chemin de ffmpeg sur l'hôte de Moli
+```
+
+- **Direct (facultatif)** : un go2rtc latéral lit le flux RTSP principal de la caméra (`/cam/realmonitor?channel=1&subtype=0`) ; les identifiants ci-dessous sont fictifs (à remplacer par ceux de la caméra) :
+
+```yaml
+streams:
+  jardin:
+    - rtsp://admin:motdepasse@192.168.1.20:554/cam/realmonitor?channel=1&subtype=0
+```
+
+  `live_stream = "jardin"` active le direct ; `go2rtc_host` (défaut `127.0.0.1`) et `go2rtc_port` (défaut `1984`) donnent l'API de ce go2rtc. **Seule la signalisation passe par Moli** (`POST /api/webrtc?src=<flux>` avec l'offre SDP, 9 s au plus) : la vidéo va du navigateur à go2rtc en WebRTC, directement. go2rtc n'a pas de mot de passe par défaut : le garder sur le réseau de la maison, jamais exposé. La carte propose le direct à partir de `live_stream`.
+
+- **Enregistrements microSD (lecture seule)** : l'appareil fournit un `ReviewSource`, donc la vue « Passé » du navigateur s'ouvre d'elle-même. La timeline liste les clips `.dav` de la carte par DVRIP `mediaFileFind` (clips de 5 minutes, plages converties avec le fuseau et l'heure d'été de la caméra) ; les clips contigus sont fusionnés en une plage compacte. Un clic lit la plage demandée par l'URL RTSP `/cam/playback?channel=1&subtype=0`, lue par `ffmpeg` et renvoyée en MP4 fragmenté (`-c copy`, H.264/AAC sans transcodage, flux d'enregistrement 640×352). La lecture avance à peu près en temps réel : un extrait met environ sa durée à arriver (pas d'accélération ; le chemin 8086 `/vod/playback.xav` est cassé sur ce micrologiciel), et une seule lecture tourne à la fois pour ne pas surcharger la caméra. Il faut `ffmpeg` sur l'hôte de Moli (`ffmpeg = "ffmpeg"` par défaut, chemin réglable). **Événements** : ils viennent des clips d'événement de la microSD (`Flags` contient `Event`, `Events` vaut `VideoMotion`, `SmartMotionHuman`, etc. ; un clip sans `Events` mais marqué `Event` compte comme un mouvement) et apparaissent dans la timeline (marqueurs) et la carte « Derniers événements » une fois le clip finalisé sur la carte — la livraison poussée par DVRIP n'est toujours pas vérifiée. La photo d'un événement est capturée par `ffmpeg` sur le flux de relecture RTSP au début de l'événement (cinq secondes au plus) ; les vignettes et images sont gardées en mémoire (64 au plus). Le clip d'un événement (`EventClip`) se lit par la même relecture MP4 fragmenté que les enregistrements.
+
+- **Secrets** : `username` et `password` posés par l'humain (compte `admin` et mot de passe de la caméra) : `printf %s "$U" | moli-os secrets set imou username`, pareil pour `password`. Jamais dans `moli.toml`, jamais dans `Debug` ni dans les erreurs.
+- **Points** : `spotlight` (booléen **écrivable**, sens `on_off`), `motion` et `person` (booléens en lecture, sens `occupancy`). L'état des détections et du projecteur est `null` à la connexion et à la déconnexion (jamais de « personne » ou « projecteur allumé » périmé).
+- **Pièges** : `CoaxialControlIO.getStatus` renvoie `InterfaceNotFound` : l'état du projecteur n'est relisible nulle part, Moli ne le connaît que par ses propres ordres acceptés ; un changement fait depuis l'appli Imou n'est donc pas vu et reste inconnu jusqu'au prochain ordre. Le projecteur exige d'abord la ligne `WhiteLight` en `Manual` avant l'IO 1 ; un IO 1 seul en `Auto` répond `true` sans allumer la lampe. `LightingScheme` n'accepte pas `setConfig` sur ce firmware (la recette fonctionne sans y toucher), et `Lighting_V2` peut être absent de `config list` tout en restant lisible par `getConfig`. Une session DVRIP à la fois et pas de rafales : le pilote espace ses requêtes (150 ms), garde une seule connexion, fait un keepalive toutes les 30 s et reconnecte avec attente croissante (2 s à 60 s) ; l'erreur transitoire `285278249` (`Authority:check failure`) est retentée 1–2 fois. **Pas de PTZ ni de sirène en v1** : l'interface Maison n'a pas encore de commandes PTZ, et seule la recette du projecteur est vérifiée (sirène non vérifiée). **Pas de mode confidentialité** : le cache physique de l'objectif n'est commandable que par le cloud Imou sur ce firmware (aucune méthode locale). Les événements poussés par DVRIP arrivent : sur le micrologiciel 2.802, la détection intelligente (personne) est envoyée sous le code générique `Intelligent` (`Action` `Start`/`Stop`) et alimente le point `person` ; `VideoMotion` et `SmartMotionHuman` restent reconnus sur les autres modèles. Le paquet `client.notifyEventStream` porte son propre `id`, que le lecteur traite désormais toujours comme une notification non sollicitée.
+- **GPL** : le protocole DVRIP/ONVIF et la recette du projecteur sont repris du projet `imou-local-control` (licence GPL-3.0) et portés en Rust ; voir `integrations/imou/README.md`.
+- **Tests** : `crates/moli-imou/src/` : hachages de connexion DVRIP et en-têtes de paquets, appariement des réponses JSON-RPC et notifications non sollicitées, parsing des événements Start/Stop, en-tête digest ONVIF (avec et sans `qop`), mutation `Lighting_V2` (seule la ligne `WhiteLight` change, idempotente), payloads du projecteur, configuration par défaut et chemin des secrets manquants, parsing des clips microSD (`Flags`/`Events`, événements de mouvement et de personne), identifiants d'événement et validation JPEG, cache d'images.
+
 ## `sonos` : enceintes Sonos (`crates/moli-sonos`)
 
 - **Home cinéma** : une barre qui expose le service UPnP `HTControl` garde sa carte unique,
@@ -2060,6 +2099,14 @@ Au démarrage, `[sun]` est vérifié : au moins une façade, des `id` simples et
 - **Pièges** : clés et appareils vérifiés au démarrage (`users/validate.json`) ; un refus arrête le pilote. Plafond d'envois par instance, au-delà le message est refusé et journalisé. Un 4xx pendant les envois les arrête jusqu'au redémarrage (Pushover bloque une adresse qui insiste), un 429 jusqu'à la remise à zéro du quota ; réseau et 5xx ne font échouer que le message. Pas de HTML (`html=0`) ni d'URL ; l'image d'une caméra jointe par un automatisme part en `attachment` (`multipart`, 5 Mo au plus, sinon texte seul) ; titre coupé à 250 caractères, message à 1 024. Les clés ne sont jamais dans une erreur ni dans le `Debug`.
 - **Tests** : `src/api.rs` et `src/lib.rs` sur un faux Pushover scripté : envoi et options, image jointe (formulaire, trop grande, pas une image), encodage, coupure, plafond, clés refusées, appareils inconnus, quota épuisé puis reprise, pannes.
 
+## `ntfy` : notifications par un sujet ntfy (`crates/moli-ntfy`)
+
+- **Couvre** : les notifications de Moli sur un téléphone ou un ordinateur par un sujet [ntfy](https://ntfy.sh), sur `https://ntfy.sh` ou un serveur auto-hébergé, sans appli Moli ni Telegram : un appel HTTPS sortant vers le serveur configuré. Le web-app ntfy (`https://ntfy.sh/app`, PWA avec Web Push) ou l'appli native reçoit le message.
+- **Config** : `kind = "ntfy"`, options `topic` (obligatoire, 1 à 64 caractères parmi lettres, chiffres, `-`, `_`, à traiter comme un secret porteur), `server` (défaut `https://ntfy.sh`, chemin de base accepté), `priority` (1 à 5, 3 par défaut), `per_minute` (1 à 30, 5 par défaut), `per_hour` (`per_minute` à 600, 30 par défaut). Secret facultatif `token` (jeton d'accès, `Authorization: Bearer`), rangé au coffre.
+- **Points** : `push` (texte, écriture : « Titre\nMessage », ou une seule ligne titrée « Moli »). Un appareil `ntfy` par instance ; le point `push` le range avec les téléphones de l'appli Moli et Pushover : canal `telephone` des automatismes, rappels de l'assistant.
+- **Pièges** : le sujet n'est jamais dans une erreur, un log ou le `Debug` ; le texte reste visible du serveur ntfy (pas de chiffrement de bout en bout), donc sujet long et aléatoire ou serveur à soi. Titre et message accentués partent en en-têtes RFC 2047 (`X-Title`, `X-Message`) ; pour une image, un `PUT` sur le sujet avec `Filename: moli.<ext>` et le texte dans `X-Message`. Image JPEG/PNG/WebP/GIF de 10 Mo au plus ; plus grande, mauvais type, ou échec réseau/5xx, le texte part seul. Plafond d'envois par instance ; les refus 4xx et 5xx ne font échouer que le message en cours.
+- **Tests** : `src/api.rs` et `src/lib.rs` sur un faux serveur scripté : texte avec titre/priorité/jeton, accents RFC 2047, image `PUT`, repli texte, chemin de base, refus 403 et 5xx, coupure, plafond, configuration.
+
 ## `presence` : qui est à la maison (`crates/moli-presence`)
 
 - **Couvre** : la présence de chaque personne d'après le Wi-Fi de son téléphone, en local
@@ -2086,7 +2133,8 @@ Au démarrage, `[sun]` est vérifié : au moins une façade, des `id` simples et
 - **Couvre** : les appareils ESPHome. Les satellites vocaux (Home Assistant Voice Preview
   Edition, ou un ESP32-S3 monté à la main) : le mot de réveil, la conversation, la voix. Les
   autres (prise mesurée, lecteur de compteur P1, pompe à chaleur…) : leurs capteurs, capteurs
-  binaires, capteurs texte, interrupteurs, nombres (consignes) et listes de choix (modes).
+  binaires, capteurs texte, interrupteurs, nombres (consignes), listes de choix (modes) et
+  lumières.
 - **Protocole** : l'API native d'ESPHome, TCP **6053**, chiffrée par **Noise** — écrite depuis la
   spécification, **sans bibliothèque ESPHome** (`noise.rs`, `frame.rs`, `api.rs` ; identifiants et
   numéros de champs de `api.proto`, ESPHome 2026.3, version d'API 1.14). Une connexion tenue
@@ -2107,12 +2155,23 @@ Au démarrage, `[sun]` est vérifié : au moins une façade, des `id` simples et
   `_number`, `_select`), quel que soit l'ordre de la liste. Les interrupteurs s'écrivent
   (`OnOff`) ; les nombres (`number` : bornes et pas de l'appareil, unité) et les listes de choix
   (`select` : une énumération des options de l'appareil ; une liste vide n'a pas de point)
-  s'écrivent aussi, en réglages (`Config`) ; le reste se lit. Les réglages de l'appareil
-  (catégorie `config` : `restart`, `safe_mode`, `factory_reset`…), ses diagnostics (catégorie
-  `diagnostic` : Wi-Fi, uptime, adresse…) et les entités cachées par défaut sont laissés de
-  côté ; au-delà de 500 entités, la connexion est refusée. Une valeur arrive telle quelle (les
-  décimales annoncées ne sont qu'une indication d'affichage), sauf un capteur en `kW`, qui
-  devient des `W` arrondis aux décimales annoncées moins trois ; une valeur absente
+  s'écrivent aussi, en réglages (`Config`) ; le reste se lit. Une entité `light` devient des
+  points selon ses `supported_color_modes` : `on` toujours ; `brightness` de 1 à 100 % si un
+  mode autre que `on_off` est annoncé (lumière dimmable) ; `color_temp` en kelvin, bornes
+  `1e6 / max_mireds` (le plus chaud) à `1e6 / min_mireds` (le plus froid), quand
+  `COLOR_TEMPERATURE` ou `RGB_COLOR_TEMPERATURE` est annoncé avec des mireds valides ; `color`
+  au format `#rrggbb` (écrit sans tenir compte de la casse) quand `RGB`, `RGB_WHITE` ou
+  `RGB_COLOR_TEMPERATURE` est annoncé. Une seule lumière exposée garde les clés simples `on`,
+  `brightness`, `color_temp`, `color` ; plusieurs lumières, ou une collision avec un point
+  existant, préfixent chaque point par `<object_id>_` (avec suffixe numérique si deux lumières
+  partagent la même base) et les libellés portent alors le nom de la lumière. Les modes
+  `COLD_WARM_WHITE` et `RGB_COLD_WARM_WHITE` ne sont pas pilotés séparément (`on` et luminosité
+  seulement, sans fausse température de couleur), et les effets sont ignorés. Les réglages de
+  l'appareil (catégorie `config` : `restart`, `safe_mode`, `factory_reset`…), ses diagnostics
+  (catégorie `diagnostic` : Wi-Fi, uptime, adresse…) et les entités cachées par défaut sont
+  laissés de côté ; au-delà de 500 entités, la connexion est refusée. Une valeur arrive telle
+  quelle (les décimales annoncées ne sont qu'une indication d'affichage), sauf un capteur en
+  `kW`, qui devient des `W` arrondis aux décimales annoncées moins trois ; une valeur absente
   (`missing_state`, `NaN`) n'est pas publiée.
 - **Identité** : la MAC de l'appareil (`ctx.device_id(&hello.mac)`).
 - **Pièges** : ⚠️ l'assistant vocal d'ESPHome n'accepte **qu'un client**, et Home Assistant s'y
@@ -2508,6 +2567,7 @@ ni pièce native). Il ne déplace jamais rien. Sans argument : plan à blanc ; `
 | `solcast` | `moli-solcast` | HTTPS vers l'API Solcast, clé du compte | non | aucun matériel ; réponses reconstituées d'après la documentation (vrai compte : à confirmer) |
 | `tuya` | `moli-tuya` | TCP 6668 chiffré 3.3/3.4/3.5, UDP 6666/6667/7000 ; cloud en lecture | oui : DP booléens, entiers, enum (local seulement) | prises Tuya (local, écriture comprise) ; capteurs sur pile et passerelles (cloud) |
 | `reolink` | `moli-reolink` | HTTPS API locale, épinglé (X.509 v1) | non (+ images) | Reolink Home Hub (caméras, sonnette) |
+| `imou` | `moli-imou` | DVRIP TCP 37777 + ONVIF HTTP 80 digest ; direct WebRTC par go2rtc en option ; RTSP playback microSD via ffmpeg | oui : `spotlight` ; images ; direct par go2rtc ; lecture des enregistrements microSD | Imou IPC-S6D-3M0WEB (Bulb Cam 2C, firmware 2.802) : lecture DVRIP/ONVIF et recette du projecteur vérifiées sur l'appareil ; direct par go2rtc, événements et relecture microSD à qualifier |
 | `sonos` | `moli-sonos` | UPnP/SOAP HTTP 1400 ; annonces en WebSocket TLS 1443 | oui : lecture, volume, sourdine, annonces | Sonos Beam |
 | `airplay` | `moli-airplay` | RAOP : RTSP 5000, RTP/UDP | oui : annonces, volume | Freebox Delta Player |
 | `philips` | `moli-philips` | JointSpace HTTPS 1926, digest, WoL ; Android TV Remote, Cast | oui : alimentation, volume, sourdine, Ambilight, touches, appli | Philips Google TV (lecture) |
@@ -2529,6 +2589,7 @@ ni pièce native). Il ne déplace jamais rien. Sans argument : plan à blanc ; `
 | `vehicles` | `moli-vehicles` | envoi web de Torque Pro (jeton dans l'adresse) | compteur, carnet d'entretien | Torque Pro sur Android + ELM327 : envois simulés dans les tests, essai réel à faire |
 | `telegram` | `moli-telegram` | HTTPS, API des bots | `notify` (message) | oui (API des bots) |
 | `pushover` | `moli-pushover` | HTTPS, API Pushover | `push` (notification) | faux serveur ; compte réel à confirmer |
+| `ntfy` | `moli-ntfy` | HTTPS, API de publication ntfy | `push` (notification, pièce jointe) | faux serveur ; compte réel à confirmer |
 | `solarman` | `moli-solarman` | V5 ou Modbus TCP sur TCP 8899, lecture seule | non | micro-onduleurs Deye 2 et 4 entrées ; Solis S6-GR1P (Modbus TCP) ; **pas encore** : TSUN TITAN et GEN4, ZCS Azzurro 1PH TL-V3 et HYD-ZSS-HP |
 | `jackery` | `moli-jackery` | MQTT local (broker de la maison), jeton de l'appli | `reserve` (5 à 49 %) | HomePower, 2 batteries, micrologiciel 1.6.0 : lecture ; écriture pas encore essayée |
 | `vicare` | `moli-vicare` | HTTPS, cloud Viessmann (deux hôtes fixes) | oui : modes, consignes, eau chaude | PAC Viessmann (régulation CU401B_S, passerelle Vitoconnect) |

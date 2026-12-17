@@ -11,8 +11,14 @@
    nouvelle adresse à reporter dans `host`). `moli-os check-config`, redémarrer.
 4. Tester : l'appareil apparaît avec son nom. Un satellite : `volume` a la valeur du boîtier ;
    changer le volume depuis Moli change celui du boîtier. Un autre appareil : un point par
-   capteur et par interrupteur (les clés sont les `object_id` de sa configuration ESPHome) ;
-   les valeurs suivent celles de Home Assistant, qui peut rester branché en même temps. Pour un
+   capteur, interrupteur, nombre, liste de choix et lumière (les clés sont les `object_id` de
+   sa configuration ESPHome ; pour une lumière seule et sans collision : `on`, `brightness`,
+   `color_temp`, `color`). Une lumière allume/éteint par `on`, se règle en pourcentage
+   (1 à 100), en kelvin (borne annoncée par le firmware) ou en couleur `#rrggbb` ; plusieurs
+   lumières (ou une clé déjà prise) préfixent leurs points par `<object_id>_`
+   (`tuya_bulb_on`, `tuya_bulb_brightness`…). Les lumières en blanc froid/blanc chaud ne sont
+   pilotées qu'en marche/arrêt et luminosité (pas de température de couleur inventée). Les
+   valeurs suivent celles de Home Assistant, qui peut rester branché en même temps. Pour un
    compteur (P1), un `[[energy.meter]]` par index (`point = "<instance>:<mac>/<object_id>"`, l'identifiant exact se lit dans le tableau de bord).
 5. La voix (tours de parole, conversation) demande que Moli soit le seul « cerveau » vocal : retirer
    l'appareil de l'intégration ESPHome de Home Assistant à ce moment-là, pas avant. Si Home

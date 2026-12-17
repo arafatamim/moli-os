@@ -1,0 +1,23 @@
+[integration]
+id = "imou"
+name = "Caméras Imou (Bulb Cam 2C)"
+brands = ["Imou"]
+models = ["IPC-S6D-3M0WEB"]
+transport = "tcp"
+driver = "imou"
+crate = "moli-imou"
+
+[discovery]
+# Pas de découverte intégrée : l'instance donne l'adresse de la caméra.
+mdns = []
+ssdp = []
+ports = [37777, 80]
+
+[needs]
+secrets = ["username", "password"]
+vars = []
+options = ["host"]
+
+[origin]
+reused = "imou-local-control (GPL-3.0) : protocole DVRIP/ONVIF et recette vérifiée du projecteur, portés en Rust"
+author = "agent"

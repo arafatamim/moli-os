@@ -1,0 +1,25 @@
+[integration]
+id = "ntfy"
+name = "ntfy (notifications push)"
+brands = ["ntfy"]
+models = []
+# Internet, the ntfy publish API over HTTPS (or a self-hosted ntfy server).
+transport = "https"
+driver = "ntfy"
+crate = "moli-ntfy"
+
+[discovery]
+# A service addressed by its URL: nothing to find on the home network.
+mdns = []
+ssdp = []
+ports = [443]
+
+[needs]
+# Optional access token for a protected topic (Bearer), in the vault.
+secrets = ["token"]
+vars = []
+options = ["topic"]
+
+[origin]
+reused = "aucun code repris : l'API de publication ntfy (docs.ntfy.sh/publish), texte en POST et pièce jointe en PUT, en-têtes RFC 2047 pour les accents"
+author = "agent"

@@ -155,8 +155,9 @@ lui fait perdre sa validation, la maison est prévenue (notice dans le dashboard
   `telegram` = une commande (titre, ou nom de l'automatisme, puis le message) sur chaque
   point `notify` inscriptible, c'est-à-dire l'appareil du pilote Telegram
   (`integrations/telegram/`), journalisée au nom de l'automatisme ;
-  `telephone` = la même commande sur chaque point `push` inscriptible (l'appli Moli, et
-  l'appareil du pilote Pushover, `integrations/pushover/`).
+  `telephone` = la même commande sur chaque point `push` inscriptible (l'appli Moli,
+  l'appareil du pilote Pushover, `integrations/pushover/`, et l'appareil du pilote ntfy,
+  `integrations/ntfy/`).
   Un canal demandé qui ne joint personne (aucun point `notify`, aucun téléphone appairé,
   aucune enceinte) envoie le message dans la maison, pour ne jamais le perdre ; un message
   arrivé sur le téléphone n'y est pas affiché en plus.
@@ -167,7 +168,7 @@ lui fait perdre sa validation, la maison est prévenue (notice dans le dashboard
   (« sans l'image de … »), sans échouer. L'image va au pilote à côté de la commande
   (`Hub::command_with_image`, champ `attachment` de `CommandRequest`) : même garde, même
   journal (le texte seul, jamais l'image), rien sur disque. Telegram l'envoie en photo,
-  Pushover en pièce jointe, chacun **à côté de la file de son pilote** (un envoi d'image peut
+  Pushover en pièce jointe, ntfy en pièce jointe `PUT`, chacun **à côté de la file de son pilote** (un envoi d'image peut
   durer plus que les 5 s qu'attend le hub : les ordres suivants n'en pâtissent pas ; l'étape
   est faite dès que l'ordre est accepté, un échec est dit à la maison) ; l'appli Moli reçoit le
   texte seul. Un ordre retenu pour un

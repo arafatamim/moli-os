@@ -31,7 +31,7 @@ see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
   driver is restarted with backoff, the core never goes down), journal of every write,
   last-known-state cache restored with its original age, encrypted secret store, a guard
   that holds agent commands in protected rooms, quiet hours and protected devices for a human.
-- **66 integrations** (`integrations/`), each one opt-in, one `[[driver]]` line in
+- **67 integrations** (`integrations/`), each one opt-in, one `[[driver]]` line in
   `moli.toml`; a house only sees the pages of what it has:
   - *radio and local protocols*: native Zigbee (EZSP coordinator), Zigbee2MQTT, Matter,
     Z-Wave (through Z-Wave JS UI), RFXCOM, ESPHome;
@@ -49,7 +49,7 @@ see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
   - *printers*: Bambu Lab, Klipper / Moonraker, IPP;
   - *network and servers*: UPnP routers, Freebox, Synology, Proxmox VE;
   - *people and everyday life*: phones and presence, calendars and public holidays,
-    Telegram, Pushover, waste collection (RecycleApp), weather (Open-Meteo, measured or
+    Telegram, Pushover, ntfy, waste collection (RecycleApp), weather (Open-Meteo, measured or
     forecast), pool (iopool), vehicles;
   - *bridges*: Home Assistant (to migrate step by step), a demo house that needs no hardware.
 - **Dashboard** (Svelte 5) embedded in the binary: home, rooms, outdoors, heating, energy

@@ -223,7 +223,7 @@
   "automatismes.inspecteur.canal.telephone": "Sur le téléphone",
   "automatismes.inspecteur.ouvrir_appli": "Ouvrir l'appli sur le téléphone",
   "automatismes.inspecteur.aide_ouvrir_appli": "Sur Android, Moli s'ouvre toute seule, même téléphone verrouillé (comme un appel). À garder pour ce qui ne peut pas attendre, comme l'alarme.",
-  "automatismes.inspecteur.aide_image": "Une image prise au moment du message, jointe sur Telegram et Pushover (l'appli Moli reçoit le texte seul). Si la caméra ne répond pas en 5 s, le texte part sans elle.",
+  "automatismes.inspecteur.aide_image": "Une image prise au moment où le message part, jointe sur Telegram, Pushover et ntfy (l'appli Moli ne reçoit que le texte). Si la caméra ne répond pas en 5 s, le texte part sans elle.",
   "automatismes.inspecteur.sans_image": "Sans image",
   "automatismes.inspecteur.image": "Avec l'image de",
   "automatismes.inspecteur.canal.telegram": "Telegram",

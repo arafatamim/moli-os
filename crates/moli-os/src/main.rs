@@ -1648,12 +1648,14 @@ const KINDS: &[&str] = &[
     "airplay",
     "cast",
     "reolink",
+    "imou",
     "tuya",
     "helpers",
     "alarm",
     "presence",
     "telegram",
     "pushover",
+    "ntfy",
     "phones",
     "vehicles",
     "moonraker",
@@ -2031,6 +2033,10 @@ fn build_driver(
         "reolink" => Arc::new(moli_reolink::Reolink::new(
             config.options.clone().try_into().with_context(context)?,
         )),
+        #[cfg(feature = "imou")]
+        "imou" => Arc::new(moli_imou::Imou::new(
+            config.options.clone().try_into().with_context(context)?,
+        )),
         "tuya" => Arc::new(moli_tuya::Tuya::new(
             config.options.clone().try_into().with_context(context)?,
         )),
@@ -2054,6 +2060,8 @@ fn build_driver(
         "telegram" => configured_driver(config, moli_telegram::Telegram::new)?,
         #[cfg(feature = "pushover")]
         "pushover" => configured_driver(config, moli_pushover::Pushover::new)?,
+        #[cfg(feature = "ntfy")]
+        "ntfy" => configured_driver(config, moli_ntfy::Ntfy::new)?,
         #[cfg(feature = "kasa")]
         "kasa" => configured_driver(config, moli_kasa::Kasa::new)?,
         #[cfg(feature = "recycleapp")]

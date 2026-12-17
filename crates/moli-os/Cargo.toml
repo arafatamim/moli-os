@@ -35,6 +35,7 @@ moli-linky-tic = { workspace = true, optional = true }
 moli-energy.workspace = true
 moli-tuya.workspace = true
 moli-reolink = { workspace = true, optional = true }
+moli-imou = { workspace = true, optional = true }
 moli-sonos = { workspace = true, optional = true }
 moli-airplay = { workspace = true, optional = true }
 moli-cast = { workspace = true, optional = true }
@@ -76,6 +77,7 @@ moli-scenes.workspace = true
 moli-heating.workspace = true
 moli-presence = { workspace = true, optional = true }
 moli-pushover = { workspace = true, optional = true }
+moli-ntfy = { workspace = true, optional = true }
 moli-telegram = { workspace = true, optional = true }
 moli-phones.workspace = true
 moli-vehicles.workspace = true
@@ -131,12 +133,14 @@ toutes-les-briques = [
     "melcloud",
     "moonraker",
     "navimow",
+    "ntfy",
     "philips",
     "presence",
     "proxmox",
     "pushover",
     "recycleapp",
     "reolink",
+    "imou",
     "rfxcom2mqtt",
     "shelly",
     "solarman",
@@ -180,12 +184,14 @@ matter = ["dep:moli-matter"]
 melcloud = ["dep:moli-melcloud"]
 moonraker = ["dep:moli-moonraker"]
 navimow = ["dep:moli-navimow"]
+ntfy = ["dep:moli-ntfy"]
 philips = ["dep:moli-philips"]
 presence = ["dep:moli-presence"]
 proxmox = ["dep:moli-proxmox"]
 pushover = ["dep:moli-pushover"]
 recycleapp = ["dep:moli-recycleapp"]
 reolink = ["dep:moli-reolink"]
+imou = ["dep:moli-imou"]
 rfxcom2mqtt = ["dep:moli-rfxcom2mqtt"]
 shelly = ["dep:moli-shelly"]
 solarman = ["dep:moli-solarman"]

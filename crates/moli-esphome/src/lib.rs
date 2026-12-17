@@ -4,10 +4,11 @@
 //!
 //! Two kinds of devices. Voice satellites such as the Home Assistant Voice
 //! Preview Edition: their volume and mute (their media player), and what
-//! their voice is doing. Any other device (a plug, a P1 meter reader…): its
-//! sensors, binary sensors, text sensors and switches, one point each, keyed
-//! by the entity's `object_id`; the device's own diagnostics (Wi-Fi signal,
-//! uptime, address) are left out. The driver keeps one connection open (the
+//! their voice is doing. Any other device (a plug, a P1 meter reader, a
+//! light…): its sensors, binary sensors, text sensors, switches, numbers,
+//! selects and lights, one point each, keyed by the entity's `object_id`;
+//! the device's own diagnostics (Wi-Fi signal, uptime, address) are left
+//! out. The driver keeps one connection open (the
 //! device restarts after 15 minutes without any client), answers its pings
 //! and pings it every 20 s.
 
@@ -149,7 +150,11 @@ fn device(
     let points = if entities.satellite {
         satellite_points(entities)
     } else {
-        entities.extras.iter().map(Extra::spec).collect()
+        let mut points: Vec<PointSpec> = entities.extras.iter().map(Extra::spec).collect();
+        for light in &entities.lights {
+            points.extend(light.specs());
+        }
+        points
     };
     let name = [&info.friendly_name, &info.name, &hello.name]
         .into_iter()
@@ -519,6 +524,8 @@ struct Entities {
     buttons_disabled: Option<u32>,
     /// Any other device: its entities, one point each.
     extras: Vec<Extra>,
+    /// Any other device: its light entities and the points they expose.
+    lights: Vec<Light>,
 }
 
 /// How an entity's state becomes its point's value.
@@ -787,6 +794,399 @@ fn point_key(raw: &str) -> String {
     key.trim_end_matches('_').to_owned()
 }
 
+/// A light's colour temperature range, in kelvin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Kelvin {
+    min: f64,
+    max: f64,
+}
+
+/// The colour temperature point of a light and its kelvin range.
+#[derive(Clone, Debug, PartialEq)]
+struct ColorTempPoint {
+    key: String,
+    kelvin: Kelvin,
+}
+
+/// A light entity of a device that is not a satellite, and the points it
+/// exposes (on always, brightness/colour temperature/colour as supported).
+#[derive(Clone, Debug, PartialEq)]
+struct Light {
+    key: u32,
+    name: String,
+    on: String,
+    brightness: Option<String>,
+    color_temp: Option<ColorTempPoint>,
+    color: Option<String>,
+    /// True when labels carry the light's name (several lights or a key
+    /// collision): "<light name> <point label>".
+    named: bool,
+}
+
+impl Light {
+    /// A light worth exposing: not a diagnostic/config/hidden entity, and
+    /// with a colour mode Moli can drive. Cold/warm white modes are exposed
+    /// as on/off (and brightness) only, never with a faked colour
+    /// temperature.
+    fn exposed(listed: &api::Listed) -> bool {
+        if listed.category == api::CATEGORY_DIAGNOSTIC
+            || listed.category == api::CATEGORY_CONFIG
+            || listed.disabled_by_default
+        {
+            return false;
+        }
+        listed.color_modes.iter().any(|mode| {
+            matches!(
+                *mode,
+                api::COLOR_MODE_ON_OFF
+                    | api::COLOR_MODE_BRIGHTNESS
+                    | api::COLOR_MODE_COLOR_TEMPERATURE
+                    | api::COLOR_MODE_COLD_WARM_WHITE
+                    | api::COLOR_MODE_RGB
+                    | api::COLOR_MODE_RGB_WHITE
+                    | api::COLOR_MODE_RGB_COLOR_TEMPERATURE
+                    | api::COLOR_MODE_RGB_COLD_WARM_WHITE
+            )
+        })
+    }
+
+    fn dimmable(listed: &api::Listed) -> bool {
+        listed
+            .color_modes
+            .iter()
+            .any(|mode| *mode != api::COLOR_MODE_ON_OFF)
+    }
+
+    fn color_capable(listed: &api::Listed) -> bool {
+        listed.color_modes.iter().any(|mode| {
+            matches!(
+                *mode,
+                api::COLOR_MODE_RGB
+                    | api::COLOR_MODE_RGB_WHITE
+                    | api::COLOR_MODE_RGB_COLOR_TEMPERATURE
+            )
+        })
+    }
+
+    fn kelvin(listed: &api::Listed) -> Option<Kelvin> {
+        let temperature = listed.color_modes.iter().any(|mode| {
+            matches!(
+                *mode,
+                api::COLOR_MODE_COLOR_TEMPERATURE | api::COLOR_MODE_RGB_COLOR_TEMPERATURE
+            )
+        });
+        if !temperature {
+            return None;
+        }
+        let (min_mireds, max_mireds) = (listed.min_mireds?, listed.max_mireds?);
+        if !min_mireds.is_finite()
+            || !max_mireds.is_finite()
+            || min_mireds <= 0.0
+            || max_mireds <= min_mireds
+        {
+            return None;
+        }
+        // min_mireds is the coldest (highest kelvin), max_mireds the warmest.
+        Some(Kelvin {
+            min: (1_000_000.0 / f64::from(max_mireds)).round(),
+            max: (1_000_000.0 / f64::from(min_mireds)).round(),
+        })
+    }
+
+    /// The points of a light with its plain keys, for the single-light check.
+    fn plain_keys(listed: &api::Listed) -> Vec<&'static str> {
+        let mut keys = vec!["on"];
+        if Self::dimmable(listed) {
+            keys.push("brightness");
+        }
+        if Self::kelvin(listed).is_some() {
+            keys.push("color_temp");
+        }
+        if Self::color_capable(listed) {
+            keys.push("color");
+        }
+        keys
+    }
+
+    /// The points of a light under a key prefix.
+    fn prefixed_keys(prefix: &str, listed: &api::Listed) -> Vec<String> {
+        let mut keys = vec![format!("{prefix}_on")];
+        if Self::dimmable(listed) {
+            keys.push(format!("{prefix}_brightness"));
+        }
+        if Self::kelvin(listed).is_some() {
+            keys.push(format!("{prefix}_color_temp"));
+        }
+        if Self::color_capable(listed) {
+            keys.push(format!("{prefix}_color"));
+        }
+        keys
+    }
+
+    /// The lights a device lists, with their points. A single light keeps
+    /// the plain keys the dashboard expects (`on`, `brightness`,
+    /// `color_temp`, `color`) unless one collides with an extra point;
+    /// several lights (or a collision) prefix each light's points with
+    /// `<base>_`, where base is its `object_id` (else its name).
+    fn from_listed(listed: &[(u16, api::Listed)], extras: &[Extra]) -> Vec<Self> {
+        let candidates: Vec<&api::Listed> = listed
+            .iter()
+            .filter(|(kind, entity)| *kind == api::LIST_LIGHT && Self::exposed(entity))
+            .map(|(_, entity)| entity)
+            .collect();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let plain = candidates.len() == 1
+            && !Self::plain_keys(candidates[0])
+                .iter()
+                .any(|key| extras.iter().any(|extra| extra.point == *key));
+        let mut used: std::collections::HashSet<String> =
+            extras.iter().map(|e| e.point.clone()).collect();
+        let mut lights = Vec::with_capacity(candidates.len());
+        for entity in candidates {
+            let dimmable = Self::dimmable(entity);
+            let kelvin = Self::kelvin(entity);
+            let color = Self::color_capable(entity);
+            let (on, brightness, color_temp, color_point, named, name) = if plain {
+                (
+                    "on".to_owned(),
+                    dimmable.then(|| "brightness".to_owned()),
+                    kelvin.map(|kelvin| ColorTempPoint {
+                        key: "color_temp".to_owned(),
+                        kelvin,
+                    }),
+                    color.then(|| "color".to_owned()),
+                    false,
+                    entity.name.clone(),
+                )
+            } else {
+                let base = light_base(entity);
+                let mut prefix = base.clone();
+                let mut suffix = 2;
+                while Self::prefixed_keys(&prefix, entity)
+                    .iter()
+                    .any(|key| used.contains(key))
+                {
+                    prefix = format!("{base}_{suffix}");
+                    suffix += 1;
+                }
+                let name = if entity.name.is_empty() {
+                    prefix.clone()
+                } else {
+                    entity.name.clone()
+                };
+                (
+                    format!("{prefix}_on"),
+                    dimmable.then(|| format!("{prefix}_brightness")),
+                    kelvin.map(|kelvin| ColorTempPoint {
+                        key: format!("{prefix}_color_temp"),
+                        kelvin,
+                    }),
+                    color.then(|| format!("{prefix}_color")),
+                    true,
+                    name,
+                )
+            };
+            used.insert(on.clone());
+            if let Some(key) = &brightness {
+                used.insert(key.clone());
+            }
+            if let Some(ct) = &color_temp {
+                used.insert(ct.key.clone());
+            }
+            if let Some(key) = &color_point {
+                used.insert(key.clone());
+            }
+            lights.push(Self {
+                key: entity.key,
+                name,
+                on,
+                brightness,
+                color_temp,
+                color: color_point,
+                named,
+            });
+        }
+        lights
+    }
+
+    fn point_label(&self, label: String) -> String {
+        if self.named && !self.name.is_empty() {
+            format!("{} {label}", self.name)
+        } else {
+            label
+        }
+    }
+
+    fn specs(&self) -> Vec<PointSpec> {
+        let mut points = vec![PointSpec {
+            key: self.on.as_str().into(),
+            label: self
+                .point_label(moli_i18n::tr!("pilotes.esphome.allumee"))
+                .into(),
+            semantic: Semantic::OnOff,
+            kind: Kind::Binary,
+            access: Access {
+                read: true,
+                write: true,
+            },
+            unit: None,
+        }];
+        if let Some(key) = &self.brightness {
+            points.push(PointSpec {
+                key: key.as_str().into(),
+                label: self
+                    .point_label(moli_i18n::tr!("pilotes.esphome.luminosite"))
+                    .into(),
+                semantic: Semantic::Brightness,
+                kind: Kind::Numeric {
+                    min: Some(1.0),
+                    max: Some(100.0),
+                    step: Some(1.0),
+                },
+                access: Access {
+                    read: true,
+                    write: true,
+                },
+                unit: Some(Unit::Percent),
+            });
+        }
+        if let Some(point) = &self.color_temp {
+            points.push(PointSpec {
+                key: point.key.as_str().into(),
+                label: self
+                    .point_label(moli_i18n::tr!("pilotes.esphome.temperature_couleur"))
+                    .into(),
+                semantic: Semantic::ColorTemp,
+                kind: Kind::Numeric {
+                    min: Some(point.kelvin.min),
+                    max: Some(point.kelvin.max),
+                    step: Some(1.0),
+                },
+                access: Access {
+                    read: true,
+                    write: true,
+                },
+                unit: Unit::parse("K"),
+            });
+        }
+        if let Some(key) = &self.color {
+            points.push(PointSpec {
+                key: key.as_str().into(),
+                label: self
+                    .point_label(moli_i18n::tr!("pilotes.esphome.couleur"))
+                    .into(),
+                semantic: Semantic::Color,
+                kind: Kind::Text,
+                access: Access {
+                    read: true,
+                    write: true,
+                },
+                unit: None,
+            });
+        }
+        points
+    }
+
+    fn has_point(&self, point: &str) -> bool {
+        self.on == point
+            || self.brightness.as_deref() == Some(point)
+            || self
+                .color_temp
+                .as_ref()
+                .is_some_and(|ct| ct.key == point)
+            || self.color.as_deref() == Some(point)
+    }
+
+    /// A reading as the values of the light's points. Never publishes a
+    /// colour in colour-temperature mode, nor a temperature in RGB mode.
+    fn values<'a>(&'a self, state: &api::LightState) -> Vec<(&'a str, Value)> {
+        let mut out = vec![(self.on.as_str(), Value::Bool(state.state))];
+        if let Some(key) = &self.brightness
+            && let Some(raw) = state.brightness.filter(|v| v.is_finite())
+        {
+            out.push((key.as_str(), Value::Int(percent(raw))));
+        }
+        if let Some(point) = &self.color_temp {
+            match state.color_mode {
+                api::COLOR_MODE_COLOR_TEMPERATURE | api::COLOR_MODE_RGB_COLOR_TEMPERATURE => {
+                    if let Some(mireds) = state
+                        .color_temperature
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                    {
+                        out.push((
+                            point.key.as_str(),
+                            Value::Int(kelvin_from_mireds(mireds, point.kelvin)),
+                        ));
+                    }
+                }
+                api::COLOR_MODE_RGB | api::COLOR_MODE_RGB_WHITE => {
+                    out.push((point.key.as_str(), Value::Null));
+                }
+                _ => {}
+            }
+        }
+        if let Some(key) = &self.color {
+            if state.color_mode == api::COLOR_MODE_COLOR_TEMPERATURE {
+                out.push((key.as_str(), Value::Null));
+            } else if (state.color_mode == api::COLOR_MODE_RGB
+                || state.color_mode == api::COLOR_MODE_RGB_WHITE
+                || state.color_mode == api::COLOR_MODE_RGB_COLOR_TEMPERATURE)
+                && (state.red.is_some() || state.green.is_some() || state.blue.is_some())
+            {
+                let red = state.red.unwrap_or(0.0);
+                let green = state.green.unwrap_or(0.0);
+                let blue = state.blue.unwrap_or(0.0);
+                if red.is_finite() && green.is_finite() && blue.is_finite() {
+                    out.push((key.as_str(), Value::from(hex_color(red, green, blue).as_str())));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The light's base key: its `object_id`, else its name made a point key.
+fn light_base(entity: &api::Listed) -> String {
+    let base = point_key(if entity.object_id.is_empty() {
+        &entity.name
+    } else {
+        &entity.object_id
+    });
+    if base.is_empty() {
+        "light".to_owned()
+    } else {
+        base
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn percent(raw: f32) -> i64 {
+    (f64::from(raw).clamp(0.0, 1.0) * 100.0).round() as i64
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn kelvin_from_mireds(mireds: f32, range: Kelvin) -> i64 {
+    (1_000_000.0 / f64::from(mireds))
+        .round()
+        .clamp(range.min, range.max) as i64
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn channel_byte(raw: f32) -> u8 {
+    (f64::from(raw).clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn hex_color(red: f32, green: f32, blue: f32) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        channel_byte(red),
+        channel_byte(green),
+        channel_byte(blue)
+    )
+}
+
 impl Entities {
     fn extra(&self, key: u32) -> Option<&Extra> {
         self.extras.iter().find(|e| e.key == key)
@@ -887,6 +1287,7 @@ async fn open(config: &Config, psk: &[u8; 32]) -> anyhow::Result<Opened> {
     entities.satellite = info.voice_flags != 0 || entities.media_player.is_some();
     if !entities.satellite {
         entities.extras = Extra::from_listed(&listed);
+        entities.lights = Light::from_listed(&listed, &entities.extras);
     }
     Ok(Opened {
         tx,
@@ -1094,6 +1495,15 @@ async fn on_message(
                 }
             }
         }
+        api::LIGHT_STATE => {
+            if let Some(state) = api::light_state(payload)
+                && let Some(light) = entities.lights.iter().find(|l| l.key == state.key)
+            {
+                for (point, value) in light.values(&state) {
+                    ctx.set_state(id, point, value);
+                }
+            }
+        }
         api::SENSOR_STATE => {
             if let Some((extra, value)) = api::sensor_state(payload).and_then(|(key, raw)| {
                 let extra = entities.extra(key)?;
@@ -1159,6 +1569,59 @@ async fn until(at: Option<Instant>) {
 /// What a satellite may say at once.
 const MAX_SAY: usize = 500;
 
+/// `#rrggbb` (case-insensitive) as its three channels.
+fn parse_color(text: &str) -> Option<[u8; 3]> {
+    let digits = text.trim().strip_prefix('#')?;
+    if digits.len() != 6 || !digits.is_ascii() {
+        return None;
+    }
+    let channel = |i: usize| u8::from_str_radix(&digits[i..i + 2], 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?])
+}
+
+/// The `LightCommandRequest` bytes for one of a light's points, or why the
+/// value cannot be set.
+fn light_order(light: &Light, key: &str, value: &Value) -> Result<Vec<u8>, String> {
+    let refuse = || moli_i18n::tr!("pilotes.esphome.lecture_seule", point = key);
+    if light.on == key {
+        let Value::Bool(on) = *value else {
+            return Err(refuse());
+        };
+        return Ok(api::set_light_state(light.key, on));
+    }
+    if light.brightness.as_deref() == Some(key) {
+        let Some(raw) = value.as_f64().filter(|v| v.is_finite()) else {
+            return Err(refuse());
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let brightness = (raw.clamp(1.0, 100.0) / 100.0) as f32;
+        return Ok(api::set_light_brightness(light.key, brightness));
+    }
+    if let Some(point) = light.color_temp.as_ref().filter(|p| p.key == key) {
+        let Some(raw) = value.as_f64().filter(|v| v.is_finite()) else {
+            return Err(refuse());
+        };
+        let kelvin = raw.clamp(point.kelvin.min, point.kelvin.max);
+        #[allow(clippy::cast_possible_truncation)]
+        let mireds = (1_000_000.0 / kelvin) as f32;
+        return Ok(api::set_light_color_temperature(light.key, mireds));
+    }
+    if light.color.as_deref() == Some(key) {
+        let Value::Text(text) = value else {
+            return Err(moli_i18n::tr!("pilotes.esphome.couleur_invalide"));
+        };
+        let [red, green, blue] = parse_color(text)
+            .ok_or_else(|| moli_i18n::tr!("pilotes.esphome.couleur_invalide"))?;
+        return Ok(api::set_light_color(
+            light.key,
+            f32::from(red) / 255.0,
+            f32::from(green) / 255.0,
+            f32::from(blue) / 255.0,
+        ));
+    }
+    Err(refuse())
+}
+
 /// A command for the device: one of its switches, the volume or mute of its
 /// media player, or a sentence in Moli's voice (an announcement over what it
 /// plays).
@@ -1202,6 +1665,17 @@ async fn order(
             }
         };
         return tx.send(kind, &payload).await.map_err(|e| format!("{e:#}"));
+    }
+    if let Some(light) = entities
+        .lights
+        .iter()
+        .find(|light| light.has_point(&command.key))
+    {
+        let payload = light_order(light, &command.key, &command.value)?;
+        return tx
+            .send(api::LIGHT_COMMAND, &payload)
+            .await
+            .map_err(|e| format!("{e:#}"));
     }
     let key = entities
         .media_player
@@ -1277,7 +1751,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use moli_core::{DriverStatus, InstanceId};
-    use moli_net::proto::Writer;
+    use moli_net::proto::{Writer, parse};
     use moli_runtime::{Hub, HubOptions, MasterKey, spawn_driver};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
@@ -1619,6 +2093,391 @@ mod tests {
         assert_eq!(
             words_to_set(&wanted, &["hey_moli"], &owned(&[])),
             Some(vec!["hey_moli"])
+        );
+    }
+
+    fn light_entity(
+        object_id: &str,
+        key: u32,
+        name: &str,
+        modes: &[u64],
+    ) -> (u16, api::Listed) {
+        (
+            api::LIST_LIGHT,
+            api::Listed {
+                object_id: object_id.into(),
+                key,
+                name: name.into(),
+                color_modes: modes.to_vec(),
+                ..api::Listed::default()
+            },
+        )
+    }
+
+    #[test]
+    fn a_light_exposes_only_the_points_its_modes_support() {
+        let listed = vec![(
+            api::LIST_LIGHT,
+            api::Listed {
+                object_id: "desk_lamp".into(),
+                key: 7,
+                name: "Desk lamp".into(),
+                color_modes: vec![
+                    api::COLOR_MODE_COLOR_TEMPERATURE,
+                    api::COLOR_MODE_RGB,
+                ],
+                min_mireds: Some(200.0),
+                max_mireds: Some(500.0),
+                ..api::Listed::default()
+            },
+        )];
+        let lights = Light::from_listed(&listed, &[]);
+        assert_eq!(lights.len(), 1);
+        let points = lights[0].specs();
+        let keys: Vec<&str> = points.iter().map(|p| &*p.key).collect();
+        assert_eq!(keys, ["on", "brightness", "color_temp", "color"]);
+        assert_eq!(
+            points
+                .iter()
+                .map(|p| (p.semantic, p.access.write))
+                .collect::<Vec<_>>(),
+            [
+                (Semantic::OnOff, true),
+                (Semantic::Brightness, true),
+                (Semantic::ColorTemp, true),
+                (Semantic::Color, true),
+            ]
+        );
+        assert_eq!(points[0].kind, Kind::Binary);
+        assert_eq!(points[0].unit, None);
+        assert_eq!(
+            points[1].kind,
+            Kind::Numeric {
+                min: Some(1.0),
+                max: Some(100.0),
+                step: Some(1.0),
+            }
+        );
+        assert_eq!(points[1].unit, Some(Unit::Percent));
+        assert_eq!(
+            points[2].kind,
+            Kind::Numeric {
+                min: Some(2000.0),
+                max: Some(5000.0),
+                step: Some(1.0),
+            }
+        );
+        assert_eq!(points[2].unit, Some(Unit::parse("K").unwrap()));
+        assert_eq!(points[3].kind, Kind::Text);
+        assert_eq!(points[3].unit, None);
+        let on_label = moli_i18n::tr!("pilotes.esphome.allumee");
+        assert_eq!(&*points[0].label, on_label.as_str());
+
+        // On/off only: no brightness, temperature or colour.
+        let listed = vec![light_entity(
+            "relay",
+            8,
+            "Relay",
+            &[api::COLOR_MODE_ON_OFF],
+        )];
+        let lights = Light::from_listed(&listed, &[]);
+        let points = lights[0].specs();
+        assert_eq!(points.len(), 1);
+        assert_eq!((&*points[0].key, points[0].semantic), ("on", Semantic::OnOff));
+
+        // Cold/warm white: on and brightness only, never a faked
+        // colour temperature.
+        let listed = vec![light_entity(
+            "cw",
+            9,
+            "CW",
+            &[api::COLOR_MODE_COLD_WARM_WHITE],
+        )];
+        let lights = Light::from_listed(&listed, &[]);
+        let keys: Vec<_> = lights[0]
+            .specs()
+            .into_iter()
+            .map(|p| p.key.to_string())
+            .collect();
+        assert_eq!(keys, ["on", "brightness"]);
+    }
+
+    #[test]
+    fn several_lights_prefix_their_points_and_avoid_collisions() {
+        let listed = vec![
+            light_entity(
+                "tuya_bulb",
+                1,
+                "Tuya Bulb",
+                &[api::COLOR_MODE_BRIGHTNESS],
+            ),
+            light_entity("strip", 2, "Strip", &[api::COLOR_MODE_RGB]),
+            light_entity("tuya_bulb", 3, "Twin", &[api::COLOR_MODE_ON_OFF]),
+        ];
+        let lights = Light::from_listed(&listed, &[]);
+        assert_eq!(lights.len(), 3);
+        let keys = |light: &Light| -> Vec<String> {
+            light
+                .specs()
+                .into_iter()
+                .map(|p| p.key.to_string())
+                .collect()
+        };
+        assert_eq!(
+            keys(&lights[0]),
+            ["tuya_bulb_on", "tuya_bulb_brightness"]
+        );
+        assert_eq!(
+            keys(&lights[1]),
+            ["strip_on", "strip_brightness", "strip_color"]
+        );
+        assert_eq!(keys(&lights[2]), ["tuya_bulb_2_on"]);
+        let labels: Vec<_> = lights[0]
+            .specs()
+            .into_iter()
+            .map(|p| p.label.to_string())
+            .collect();
+        assert!(labels[0].starts_with("Tuya Bulb "), "{labels:?}");
+
+        // A single light whose plain key collides with an extra point
+        // takes its prefix too.
+        let listed = vec![
+            sensor("on", 4, "", -1),
+            light_entity("lamp", 5, "Lamp", &[api::COLOR_MODE_BRIGHTNESS]),
+        ];
+        let extras = Extra::from_listed(&listed);
+        let lights = Light::from_listed(&listed, &extras);
+        assert_eq!(
+            keys(&lights[0]),
+            ["lamp_on", "lamp_brightness"]
+        );
+
+        // Diagnostic, config and hidden lights are left out.
+        let mut diag = light_entity("diag", 6, "Diag", &[api::COLOR_MODE_ON_OFF]);
+        diag.1.category = api::CATEGORY_DIAGNOSTIC;
+        let mut cfg = light_entity("cfg", 7, "Cfg", &[api::COLOR_MODE_ON_OFF]);
+        cfg.1.category = api::CATEGORY_CONFIG;
+        let mut hidden = light_entity("hidden", 8, "Hidden", &[api::COLOR_MODE_ON_OFF]);
+        hidden.1.disabled_by_default = true;
+        assert!(Light::from_listed(&[diag, cfg, hidden], &[]).is_empty());
+    }
+
+    #[test]
+    fn light_states_map_on_brightness_kelvin_and_color() {
+        let listed = vec![(
+            api::LIST_LIGHT,
+            api::Listed {
+                object_id: "lamp".into(),
+                key: 7,
+                name: "Lamp".into(),
+                color_modes: vec![
+                    api::COLOR_MODE_COLOR_TEMPERATURE,
+                    api::COLOR_MODE_RGB,
+                ],
+                min_mireds: Some(200.0),
+                max_mireds: Some(500.0),
+                ..api::Listed::default()
+            },
+        )];
+        let light = Light::from_listed(&listed, &[]).remove(0);
+        let ct = api::LightState {
+            key: 7,
+            state: true,
+            brightness: Some(0.5),
+            red: Some(1.0),
+            green: Some(0.0),
+            blue: Some(0.0),
+            color_temperature: Some(250.0),
+            color_mode: api::COLOR_MODE_COLOR_TEMPERATURE,
+        };
+        assert_eq!(
+            light.values(&ct),
+            [
+                ("on", Value::Bool(true)),
+                ("brightness", Value::Int(50)),
+                ("color_temp", Value::Int(4000)),
+                ("color", Value::Null),
+            ]
+        );
+        let ct_clamped = api::LightState {
+            color_temperature: Some(100.0),
+            ..ct.clone()
+        };
+        assert_eq!(
+            light.values(&ct_clamped)[2],
+            ("color_temp", Value::Int(5000))
+        );
+        let rgb = api::LightState {
+            state: true,
+            brightness: Some(0.99),
+            red: Some(1.0),
+            green: Some(0.5),
+            blue: Some(0.0),
+            color_temperature: Some(250.0),
+            color_mode: api::COLOR_MODE_RGB,
+            ..ct.clone()
+        };
+        assert_eq!(
+            light.values(&rgb),
+            [
+                ("on", Value::Bool(true)),
+                ("brightness", Value::Int(99)),
+                ("color_temp", Value::Null),
+                ("color", Value::from("#ff8000")),
+            ]
+        );
+        let nan = api::LightState {
+            brightness: Some(f32::NAN),
+            color_temperature: Some(f32::NAN),
+            ..rgb
+        };
+        let values = light.values(&nan);
+        assert!(
+            !values.iter().any(|(key, _)| *key == "brightness"),
+            "a NaN brightness is not published"
+        );
+        assert_eq!(
+            values
+                .iter()
+                .find(|(key, _)| *key == "color_temp")
+                .map(|(_, value)| value),
+            Some(&Value::Null),
+            "RGB mode still clears the colour temperature point"
+        );
+        assert!(light.has_point("on"));
+        assert!(!light.has_point("unknown"));
+    }
+
+    #[test]
+    fn light_mode_switches_clear_the_other_point() {
+        let listed = vec![(
+            api::LIST_LIGHT,
+            api::Listed {
+                object_id: "lamp".into(),
+                key: 7,
+                name: "Lamp".into(),
+                color_modes: vec![
+                    api::COLOR_MODE_COLOR_TEMPERATURE,
+                    api::COLOR_MODE_RGB,
+                ],
+                min_mireds: Some(200.0),
+                max_mireds: Some(500.0),
+                ..api::Listed::default()
+            },
+        )];
+        let light = Light::from_listed(&listed, &[]).remove(0);
+        let rgb = api::LightState {
+            key: 7,
+            state: true,
+            red: Some(1.0),
+            green: Some(0.0),
+            blue: Some(0.0),
+            color_mode: api::COLOR_MODE_RGB,
+            ..api::LightState::default()
+        };
+        let ct = api::LightState {
+            key: 7,
+            state: true,
+            color_temperature: Some(250.0),
+            color_mode: api::COLOR_MODE_COLOR_TEMPERATURE,
+            ..api::LightState::default()
+        };
+        let values = |state: &api::LightState| {
+            light
+                .values(state)
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        // RGB reading then colour-temperature reading clears the colour.
+        let mut published = values(&rgb);
+        assert_eq!(published.get("color").cloned(), Some(Value::from("#ff0000")));
+        assert_eq!(published.get("color_temp").cloned(), Some(Value::Null));
+        published = values(&ct);
+        assert_eq!(published.get("color").cloned(), Some(Value::Null));
+        assert_eq!(published.get("color_temp").cloned(), Some(Value::Int(4000)));
+        // Colour-temperature reading then RGB reading clears the temperature.
+        published = values(&rgb);
+        assert_eq!(published.get("color_temp").cloned(), Some(Value::Null));
+        assert_eq!(published.get("color").cloned(), Some(Value::from("#ff0000")));
+        // RGB_WHITE behaves like RGB; RGB_COLOR_TEMPERATURE keeps both.
+        let rgb_white = api::LightState {
+            color_mode: api::COLOR_MODE_RGB_WHITE,
+            ..rgb
+        };
+        let white = values(&rgb_white);
+        assert_eq!(white.get("color_temp").cloned(), Some(Value::Null));
+        assert_eq!(white.get("color").cloned(), Some(Value::from("#ff0000")));
+        let both = api::LightState {
+            color_mode: api::COLOR_MODE_RGB_COLOR_TEMPERATURE,
+            ..ct
+        };
+        let both = values(&both);
+        assert_eq!(both.get("color_temp").cloned(), Some(Value::Int(4000)));
+        assert_eq!(both.get("color").cloned(), None, "absent RGB stays unset");
+    }
+
+    #[test]
+    fn light_commands_encode_and_invalid_colour_is_refused() {
+        let listed = vec![(
+            api::LIST_LIGHT,
+            api::Listed {
+                object_id: "lamp".into(),
+                key: 7,
+                name: "Lamp".into(),
+                color_modes: vec![
+                    api::COLOR_MODE_COLOR_TEMPERATURE,
+                    api::COLOR_MODE_RGB,
+                ],
+                min_mireds: Some(200.0),
+                max_mireds: Some(500.0),
+                ..api::Listed::default()
+            },
+        )];
+        let light = Light::from_listed(&listed, &[]).remove(0);
+
+        let bytes = light_order(&light, "on", &Value::Bool(true)).unwrap();
+        let m = parse(&bytes).unwrap();
+        assert_eq!(m.fixed32(1), Some(7));
+        assert!(m.bool(2));
+        assert!(m.bool(3));
+        let bytes = light_order(&light, "on", &Value::Bool(false)).unwrap();
+        let off = parse(&bytes).unwrap();
+        assert!(off.bool(2));
+        assert!(!off.bool(3));
+
+        let bytes = light_order(&light, "brightness", &Value::Int(40)).unwrap();
+        let m = parse(&bytes).unwrap();
+        assert!(m.bool(4));
+        assert_eq!(m.float(5), Some(0.4));
+        let bytes = light_order(&light, "brightness", &Value::Int(0)).unwrap();
+        let m = parse(&bytes).unwrap();
+        assert_eq!(m.float(5), Some(0.01));
+
+        let bytes = light_order(&light, "color_temp", &Value::Int(2700)).unwrap();
+        let m = parse(&bytes).unwrap();
+        assert!(m.bool(22));
+        assert_eq!(m.uint(23), Some(api::COLOR_MODE_COLOR_TEMPERATURE));
+        assert!(m.bool(12));
+        let mireds = m.float(13).unwrap();
+        assert!((mireds - 1_000_000.0 / 2700.0).abs() < 0.01, "{mireds}");
+
+        let bytes = light_order(&light, "color", &Value::from("#FF8000")).unwrap();
+        let m = parse(&bytes).unwrap();
+        assert!(m.bool(22));
+        assert_eq!(m.uint(23), Some(api::COLOR_MODE_RGB));
+        assert!(m.bool(6));
+        assert_eq!(m.float(7), Some(1.0));
+        assert_eq!(m.float(8), Some(128.0 / 255.0));
+        assert_eq!(m.float(9), Some(0.0));
+
+        assert_eq!(
+            light_order(&light, "color", &Value::from("rouge")).unwrap_err(),
+            moli_i18n::tr!("pilotes.esphome.couleur_invalide")
+        );
+        assert_eq!(
+            light_order(&light, "on", &Value::Int(1)).unwrap_err(),
+            moli_i18n::tr!("pilotes.esphome.lecture_seule", point = "on")
         );
     }
 }

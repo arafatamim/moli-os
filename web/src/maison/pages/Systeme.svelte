@@ -111,7 +111,7 @@
     zigbee: 'Zigbee', homeassistant: 'Home Assistant', overkiz: 'Somfy TaHoma', dirigera: 'IKEA Dirigera', enedis: 'Enedis', grdf: 'GRDF',
     'linky-tic': 'Linky', freebox: 'Freebox', melcloud: 'MELCloud', matter: 'Matter', lifx: 'LIFX', govee: 'Govee', voltalis: 'Voltalis',
     airzone: 'Airzone', synology: 'Synology', solcast: 'Solcast', proxmox: 'Proxmox', vicare: 'Viessmann', solarman: 'Solarman', jackery: 'Jackery',
-    androidtv: 'Android TV', appletv: 'Apple TV', esphome: 'ESPHome', alexa: 'Alexa', moonraker: 'Klipper', airplay: 'AirPlay', pushover: 'Pushover',
+    androidtv: 'Android TV', appletv: 'Apple TV', esphome: 'ESPHome', alexa: 'Alexa', moonraker: 'Klipper', airplay: 'AirPlay', pushover: 'Pushover', ntfy: 'ntfy',
     kasa: 'Kasa', shelly: 'Shelly', izypower: 'IzyPower', engie: 'Engie',
   };
   const kindWord = (kind, part) => {

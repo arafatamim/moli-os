@@ -64,6 +64,7 @@ const IMITABLE: &[&str] = &[
     "hue",
     "tuya",
     "reolink",
+    "imou",
     "sonos",
     "philips",
     "frigate",
