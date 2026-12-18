@@ -44,6 +44,10 @@
 
   function tap() {
     if (!switchable) return;
+    if (!ok) {
+      note(t('commun.lampe.injoignable'));
+      return;
+    }
     if (cut && !also.length) {
       note(t('commun.lampe.coupee_note', { label }));
       return;

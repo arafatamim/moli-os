@@ -196,7 +196,7 @@
   function roomPower() {
     const on = !writableLit;
     for (const d of writableLights) {
-      if (isOn(d.id) === on || (on && unpowered(d.id) && !isFixture(d))) continue;
+      if (isOn(d.id) === on || !reachable(d.id)) continue;
       const key = powerKey(d);
       if (key) act(`${d.id}/${key}`, typeof value(d.id, key) === 'string' ? (on ? 'ON' : 'OFF') : on, t(on ? 'commun.piece.label_allumer' : 'commun.piece.label_eteindre', { name: room.name }));
     }
@@ -340,6 +340,10 @@
       return;
     }
     if (!canTap(d, point)) return;
+    if (!reachable(d.id)) {
+      note(t('commun.lampe.injoignable'));
+      return;
+    }
     if (unpowered(d.id) && !isFixture(d)) {
       note(t('commun.lampe.coupee_note', { label: nameOf(d.id) }));
       return;

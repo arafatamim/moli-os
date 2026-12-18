@@ -226,12 +226,13 @@ export function fixtureOf(id) {
   return null;
 }
 
-/** A lamp without power: cut at the wall switch (or at its relay). */
+/** A fixture whose own relay reports no power. A standalone lamp that is
+ *  merely unreachable is not: Wi-Fi can drop while the wall switch stays on. */
 export function unpowered(id) {
   const d = device(id);
   if (!d) return false;
   if (isFixture(d)) return value(id, 'powered') === false;
-  return d.online === false && ['light', 'group'].includes(deviceKind(d));
+  return false;
 }
 
 export function pending(id, point = null) {
